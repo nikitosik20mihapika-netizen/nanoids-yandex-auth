@@ -62,56 +62,69 @@
       params = new URLSearchParams((location.search || '').replace(/^\?/, ''));
     }
     var token = params.get('access_token') || params.get('token') || '';
-    var state = params.get('state') || '';
+    var stateRaw = params.get('state') || '';
     var oauthError = params.get('error_description') || params.get('error');
     var loginOk = false;
+    var didRedirect = false;
+
+    var returnUrl = '';
+    var tilde = stateRaw.indexOf('~');
+    if (tilde >= 0) {
+      returnUrl = stateRaw.slice(tilde + 1);
+      try { returnUrl = decodeURIComponent(returnUrl); } catch (e) {}
+    }
 
     function setStatus(text, cls) {
       statusEl.className = cls || '';
       statusEl.textContent = text;
     }
 
-    /** Главный путь для браузера: postMessage в окно игры + закрытие попапа */
+    function gameUrlWithToken() {
+      if (!returnUrl) return '';
+      if (returnUrl.indexOf('http') !== 0 && returnUrl.indexOf('file:') !== 0) return '';
+      if (returnUrl.indexOf('nanoids-yandex-auth') >= 0) return '';
+      if (returnUrl.indexOf('oauth.yandex') >= 0) return '';
+      var base = returnUrl.split('#')[0];
+      var hash = 'nano_oauth=' + encodeURIComponent(token);
+      if (stateRaw) hash += '&nano_state=' + encodeURIComponent(stateRaw.split('~')[0] || '');
+      return base + '#' + hash;
+    }
+
     function sendToOpener() {
-      var ok = false;
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage({
             type: 'nano_yandex_auth',
             access_token: token,
-            state: state
+            state: stateRaw
           }, '*');
-          ok = true;
+          return true;
         }
       } catch (e) {}
-      try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage({
-            type: 'nano_yandex_auth',
-            access_token: token,
-            state: state
-          }, 'null');
-        }
-      } catch (e2) {}
-      return ok;
+      return false;
     }
 
     function returnToGame() {
-      var sent = sendToOpener();
-      if (sent) {
-        setStatus('Токен отправлен в игру. Закрываю…', 'ok');
+      if (didRedirect) return;
+      if (sendToOpener()) {
+        setStatus('Готово! Можно закрыть это окно.', 'ok');
         setTimeout(function () {
           try { window.close(); } catch (e) {}
-          hint.style.display = 'block';
-          hint.textContent = 'Если окно не закрылось — закрой его сам и вернись во вкладку с игрой.';
-        }, 250);
+        }, 200);
         return;
       }
-      // Нет opener (открыли в той же вкладке) — некуда «переключаться» через appassets
+      var target = gameUrlWithToken();
+      if (target) {
+        didRedirect = true;
+        setStatus('Возвращаем в игру…', 'ok');
+        try { location.replace(target); }
+        catch (e) { try { location.href = target; } catch (e2) {} }
+        return;
+      }
       hint.style.display = 'block';
-      hint.textContent = 'Игра не в соседнем окне. Вернись на вкладку Nanoids и при необходимости вставь токен вручную.';
+      hint.textContent = 'Не удалось найти адрес игры. Скопируй токен и вставь во вкладке с Nanoids.';
       copyBtn.style.display = 'block';
-      setStatus('Скопируй токен и вернись во вкладку игры', 'muted');
+      setStatus('Нужен ручной возврат', 'muted');
     }
 
     function showOk(name) {
@@ -120,10 +133,7 @@
       setStatus(name ? ('Вход: ' + name) : 'Вход успешен', 'ok');
       confirmBtn.style.display = 'block';
       copyBtn.style.display = 'block';
-      // Автоматически в браузере: если есть opener — сразу отправить
-      if (window.opener && !window.opener.closed) {
-        setTimeout(returnToGame, 300);
-      }
+      setTimeout(returnToGame, 350);
     }
 
     function showFail(msg) {
