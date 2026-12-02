@@ -27,7 +27,6 @@
     }
     #confirm { background: #27ae60; color: #fff; }
     #copy { background: #34495e; color: #fff; }
-    #closeHint { display: none; margin-top: 12px; }
     .spinner {
       width: 36px; height: 36px; margin: 16px auto;
       border: 3px solid rgba(255,255,255,.15);
@@ -46,7 +45,7 @@
       <button id="confirm" type="button">Вернуться в игру</button>
       <button id="copy" type="button">Скопировать токен</button>
     </div>
-    <p id="closeHint" class="muted">Можно просто свернуть вкладку и открыть Nanoids — нажми «Вернуться» ещё раз или вставь токен вручную.</p>
+    <p id="hint" class="muted" style="display:none;margin-top:14px"></p>
   </main>
   <script>
   (function () {
@@ -56,13 +55,12 @@
     var confirmBtn = document.getElementById('confirm');
     var copyBtn = document.getElementById('copy');
     var spinWrap = document.getElementById('spinWrap');
-    var closeHint = document.getElementById('closeHint');
+    var hint = document.getElementById('hint');
 
     var params = new URLSearchParams((location.hash || '').replace(/^#/, ''));
     if (!params.has('access_token')) {
       params = new URLSearchParams((location.search || '').replace(/^\?/, ''));
     }
-
     var token = params.get('access_token') || params.get('token') || '';
     var state = params.get('state') || '';
     var oauthError = params.get('error_description') || params.get('error');
@@ -73,13 +71,9 @@
       statusEl.textContent = text;
     }
 
-    function payloadHash() {
-      return 'nano_oauth=' + encodeURIComponent(token) +
-        (state ? ('&nano_state=' + encodeURIComponent(state)) : '');
-    }
-
-    function notifyGame() {
-      var sent = false;
+    /** Главный путь для браузера: postMessage в окно игры + закрытие попапа */
+    function sendToOpener() {
+      var ok = false;
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage({
@@ -87,117 +81,101 @@
             access_token: token,
             state: state
           }, '*');
-          sent = true;
+          ok = true;
         }
       } catch (e) {}
       try {
-        if (window.AndroidBridge && typeof window.AndroidBridge.onYandexToken === 'function') {
-          window.AndroidBridge.onYandexToken(token);
-          sent = true;
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({
+            type: 'nano_yandex_auth',
+            access_token: token,
+            state: state
+          }, 'null');
         }
       } catch (e2) {}
-      try {
-        // на случай той же WebView с тем же origin (редко)
-        localStorage.setItem('nano_yandex_pending_token', token);
-        sessionStorage.setItem('nano_oauth_boot', payloadHash());
-      } catch (e3) {}
-      return sent;
+      return ok;
     }
 
-    /** Без appassets / file:// — они ломают Chrome и Custom Tabs */
-    function openDeepLink() {
-      var h = payloadHash();
-      var url = 'nanoids://auth?' + h.replace(/#/g, '');
-      // hash-форма тоже
-      var urlHash = 'nanoids://auth#' + h;
-      try {
-        var a = document.createElement('a');
-        a.href = urlHash;
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
+    function returnToGame() {
+      var sent = sendToOpener();
+      if (sent) {
+        setStatus('Токен отправлен в игру. Закрываю…', 'ok');
         setTimeout(function () {
-          try { a.href = url; a.click(); } catch (e) {}
-        }, 200);
-      } catch (e) {
-        try { location.href = urlHash; } catch (e2) {}
-      }
-    }
-
-    function tryReturnToGame() {
-      notifyGame();
-      if (window.opener && !window.opener.closed) {
-        try { window.close(); } catch (e) {}
-        setStatus('Можно закрыть эту вкладку и вернуться в игру.', 'muted');
+          try { window.close(); } catch (e) {}
+          hint.style.display = 'block';
+          hint.textContent = 'Если окно не закрылось — закрой его сам и вернись во вкладку с игрой.';
+        }, 250);
         return;
       }
-      openDeepLink();
-      closeHint.style.display = 'block';
+      // Нет opener (открыли в той же вкладке) — некуда «переключаться» через appassets
+      hint.style.display = 'block';
+      hint.textContent = 'Игра не в соседнем окне. Вернись на вкладку Nanoids и при необходимости вставь токен вручную.';
       copyBtn.style.display = 'block';
-      setStatus('Если Nanoids не открылся — переключись на игру вручную. Токен можно скопировать.', 'muted');
+      setStatus('Скопируй токен и вернись во вкладку игры', 'muted');
     }
 
-    function showLoginSuccess(name) {
+    function showOk(name) {
       spinWrap.style.display = 'none';
       loginOk = true;
-      setStatus(name ? ('Вход: ' + name) : 'Вход: аккаунт Яндекс', 'ok');
+      setStatus(name ? ('Вход: ' + name) : 'Вход успешен', 'ok');
       confirmBtn.style.display = 'block';
       copyBtn.style.display = 'block';
+      // Автоматически в браузере: если есть opener — сразу отправить
+      if (window.opener && !window.opener.closed) {
+        setTimeout(returnToGame, 300);
+      }
     }
 
     function showFail(msg) {
       spinWrap.style.display = 'none';
-      loginOk = false;
-      setStatus(msg || 'Не удалось войти.', 'err');
-      confirmBtn.style.display = 'none';
+      setStatus(msg || 'Ошибка', 'err');
       copyBtn.style.display = 'block';
     }
 
-    function verifyAccount() {
+    function verify() {
       return fetch(EDGE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ access_token: token })
-      }).then(function (res) {
-        return res.json().then(function (data) {
-          if (data && data.ok && data.user_id) return data;
-          throw new Error((data && data.error) || 'edge');
+      }).then(function (r) {
+        return r.json().then(function (d) {
+          if (d && d.ok && d.user_id) return d;
+          throw new Error('edge');
         });
       }).catch(function () {
         return fetch('https://login.yandex.ru/info?format=json', {
           headers: { Authorization: 'OAuth ' + token }
-        }).then(function (res) {
-          if (!res.ok) throw new Error('yandex_invalid');
-          return res.json();
+        }).then(function (r) {
+          if (!r.ok) throw new Error('yandex');
+          return r.json();
         }).then(function (info) {
-          if (!info || !(info.id || info.psuid)) throw new Error('no_id');
+          var id = info && (info.id || info.psuid);
+          if (!id) throw new Error('no_id');
           var name = [info.first_name, info.last_name].filter(Boolean).join(' ') || info.login || '';
-          return { ok: true, user_id: 'ya_' + (info.id || info.psuid), display_name: name };
+          return { ok: true, user_id: 'ya_' + id, display_name: name };
         });
       });
     }
 
-    if (oauthError) { showFail('Яндекс отклонил вход: ' + oauthError); return; }
-    if (!token) { showFail('Токен не получен. Войди снова из игры.'); return; }
+    if (oauthError) { showFail('Яндекс: ' + oauthError); return; }
+    if (!token) { showFail('Токен не получен'); return; }
 
-    confirmBtn.addEventListener('click', function () {
+    confirmBtn.onclick = function () {
       if (!loginOk) return;
-      tryReturnToGame();
-    });
-
-    copyBtn.addEventListener('click', function () {
+      returnToGame();
+    };
+    copyBtn.onclick = function () {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(token).then(function () {
-          setStatus('Токен скопирован.', 'muted');
+          setStatus('Токен скопирован', 'muted');
         });
       }
-    });
+    };
 
-    verifyAccount().then(function (data) {
-      showLoginSuccess((data && (data.display_name || data.login)) || '');
-      notifyGame();
+    verify().then(function (d) {
+      showOk((d && (d.display_name || d.login)) || '');
     }).catch(function () {
-      showFail('Вход не удался. Попробуй ещё раз из игры.');
+      showFail('Не удалось подтвердить аккаунт');
     });
   })();
   </script>
