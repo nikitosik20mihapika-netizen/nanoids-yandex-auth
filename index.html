@@ -49,7 +49,8 @@
   <script>
   (function () {
     'use strict';
-    var EDGE = 'https://nwfrswfidmgfiztutbvk.supabase.co/functions/v1/yandex-auth';
+    // Новый проект Supabase
+    var EDGE = 'https://nylnwytfmimeqitgmptw.supabase.co/functions/v1/yandex-auth';
     var statusEl = document.getElementById('status');
     var confirmBtn = document.getElementById('confirm');
     var copyBtn = document.getElementById('copy');
@@ -70,10 +71,24 @@
       statusEl.textContent = text;
     }
 
-    function gameReturnUrl() {
-      return 'https://appassets.androidplatform.net/assets/index.html#nano_oauth=' +
-        encodeURIComponent(token) +
+    function payloadHash() {
+      return 'nano_oauth=' + encodeURIComponent(token) +
         (state ? ('&nano_state=' + encodeURIComponent(state)) : '');
+    }
+
+    /** Ссылки возврата: deep link приложения → asset loader → file asset */
+    function returnCandidates() {
+      var h = payloadHash();
+      return [
+        // 1) Кастомная схема (если в манифесте есть intent-filter nanoids://)
+        'nanoids://auth#' + h,
+        // 2) Intent на пакет (подставь свой applicationId при необходимости)
+        'intent://auth#' + h + '#Intent;scheme=nanoids;package=com.nanoids.app;end',
+        // 3) WebViewAssetLoader — ТОЛЬКО внутри Android WebView с AssetLoader
+        'https://appassets.androidplatform.net/assets/index.html#' + h,
+        // 4) Классический android_asset
+        'file:///android_asset/index.html#' + h
+      ];
     }
 
     function notifyGame() {
@@ -87,7 +102,49 @@
           return true;
         }
       } catch (e) {}
+      try {
+        if (window.AndroidBridge && typeof window.AndroidBridge.onYandexToken === 'function') {
+          window.AndroidBridge.onYandexToken(token);
+          return true;
+        }
+      } catch (e2) {}
+      try {
+        localStorage.setItem('nano_yandex_pending_token', token);
+      } catch (e3) {}
       return false;
+    }
+
+    function isProbablyAndroidWebView() {
+      var ua = navigator.userAgent || '';
+      return /; wv\)/i.test(ua) || /Android.*Version\/[\d.]+.*Chrome/i.test(ua) && /Mobile/i.test(ua);
+    }
+
+    function tryReturnToGame() {
+      notifyGame();
+      if (window.opener && !window.opener.closed) {
+        try { window.close(); } catch (e) {}
+        return;
+      }
+      var list = returnCandidates();
+      // В обычном Chrome appassets/file не работают — deep link первым
+      var i = 0;
+      function next() {
+        if (i >= list.length) {
+          setStatus('Если игра не открылась: скопируй токен и вставь в игре, либо закрой вкладку и вернись в Nanoids.', 'muted');
+          copyBtn.style.display = 'block';
+          return;
+        }
+        var url = list[i++];
+        try {
+          location.href = url;
+        } catch (e) {}
+        // если через 600мс всё ещё тут — пробуем следующий
+        setTimeout(function () {
+          // если ушли со страницы — таймер сработает в никуда, ок
+          if (!document.hidden) next();
+        }, 700);
+      }
+      next();
     }
 
     function showLoginSuccess(name) {
@@ -95,7 +152,7 @@
       loginOk = true;
       setStatus(name ? ('Вход: ' + name) : 'Вход: аккаунт Яндекс', 'ok');
       confirmBtn.style.display = 'block';
-      // без авто-перехода — только кнопка
+      copyBtn.style.display = 'block';
     }
 
     function showFail(msg) {
@@ -135,19 +192,13 @@
 
     confirmBtn.addEventListener('click', function () {
       if (!loginOk) return;
-      notifyGame();
-      if (window.opener && !window.opener.closed) {
-        try { window.close(); } catch (e) {}
-        return;
-      }
-      // только по кнопке
-      location.replace(gameReturnUrl());
+      tryReturnToGame();
     });
 
     copyBtn.addEventListener('click', function () {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(token).then(function () {
-          setStatus('Токен скопирован.', 'muted');
+          setStatus('Токен скопирован. Вернись в игру и вставь вручную, если нужно.', 'muted');
         });
       }
     });
